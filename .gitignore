@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.jpg
+*.png
+*.mp4
+test_highway.jpg
+output_lane_result.jpg
+output_lane_debug.jpg
+output_lane_video.mp4
+.pytest_cache/

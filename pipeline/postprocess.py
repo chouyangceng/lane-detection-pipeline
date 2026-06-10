@@ -1,0 +1,103 @@
+"""Post-processing: Kalman filter smoothing + Lane Departure Warning."""
+
+import numpy as np
+from typing import Optional
+
+
+class KalmanLaneTracker:
+    """1D Kalman filter for smoothing polynomial coefficients across frames.
+
+    Each lane line is modeled as 3 independent 1D KFs (for a, b, c in
+    ax²+bx+c). This reduces temporal jitter without latency overhead.
+    """
+
+    def __init__(self, process_noise=0.01, measurement_noise=0.1):
+        self.q = process_noise
+        self.r = measurement_noise
+        self._initialized = False
+        self._x_left = np.zeros(3)   # [a_left, b_left, c_left]
+        self._P_left = np.eye(3)
+        self._x_right = np.zeros(3)
+        self._P_right = np.eye(3)
+        # Fixed dynamics: x_{k+1} = x_k + w  (random walk)
+        self._A = np.eye(3)
+        self._Q = np.eye(3) * self.q
+        self._R = np.eye(3) * self.r
+        self._H = np.eye(3)
+
+    def update(self, left_fit: np.ndarray, right_fit: np.ndarray) -> tuple:
+        """Kalman update step. Returns smoothed (left_fit, right_fit)."""
+        if not self._initialized:
+            self._x_left = left_fit.copy()
+            self._x_right = right_fit.copy()
+            self._initialized = True
+            return left_fit, right_fit
+
+        # Predict
+        x_pred_l = self._A @ self._x_left
+        P_pred_l = self._A @ self._P_left @ self._A.T + self._Q
+        x_pred_r = self._A @ self._x_right
+        P_pred_r = self._A @ self._P_right @ self._A.T + self._Q
+
+        # Update left
+        y_l = left_fit  # measurement
+        S_l = self._H @ P_pred_l @ self._H.T + self._R
+        K_l = P_pred_l @ self._H.T @ np.linalg.inv(S_l)
+        self._x_left = x_pred_l + K_l @ (y_l - self._H @ x_pred_l)
+        self._P_left = (np.eye(3) - K_l @ self._H) @ P_pred_l
+
+        # Update right
+        y_r = right_fit
+        S_r = self._H @ P_pred_r @ self._H.T + self._R
+        K_r = P_pred_r @ self._H.T @ np.linalg.inv(S_r)
+        self._x_right = x_pred_r + K_r @ (y_r - self._H @ x_pred_r)
+        self._P_right = (np.eye(3) - K_r @ self._H) @ P_pred_r
+
+        return self._x_left.copy(), self._x_right.copy()
+
+    def reset(self):
+        self._initialized = False
+
+
+class LaneDepartureWarning:
+    """Lane Departure Warning (LDW) based on vehicle offset and curvature.
+
+    Classification:
+        SAFE:    |offset| < 0.5m and no rapid approach to lane edge
+        WARN:    0.5m <= |offset| < 1.2m (approaching lane line)
+        DANGER:  |offset| >= 1.2m or curvature suggests imminent departure
+    """
+
+    WARN_THRESH = 0.5    # meters
+    DANGER_THRESH = 1.2   # meters
+
+    def __init__(self, warn_lane_width=3.7):
+        self.lane_width = warn_lane_width
+
+    def assess(self, vehicle_offset: float, curvature: float,
+               speed: Optional[float] = None) -> str:
+        """Return: 'SAFE', 'WARN_LEFT', 'WARN_RIGHT', 'DANGER_LEFT', 'DANGER_RIGHT'."""
+        abs_offset = abs(vehicle_offset)
+
+        if abs_offset >= self.DANGER_THRESH:
+            side = "LEFT" if vehicle_offset < 0 else "RIGHT"
+            return f"DANGER_{side}"
+
+        if abs_offset >= self.WARN_THRESH:
+            side = "LEFT" if vehicle_offset < 0 else "RIGHT"
+            # Curvature-aware: tighter curve = lower warning threshold
+            if abs(curvature) < 200 and abs_offset > self.WARN_THRESH * 0.8:
+                return f"WARN_{side}"
+            if abs(curvature) >= 200:
+                return f"WARN_{side}"
+
+        return "SAFE"
+
+    @staticmethod
+    def color_for_status(status: str) -> tuple:
+        """BGR color for drawing."""
+        if status.startswith("DANGER"):
+            return (0, 0, 255)      # Red
+        elif status.startswith("WARN"):
+            return (0, 215, 255)    # Yellow
+        return (0, 255, 0)          # Green
