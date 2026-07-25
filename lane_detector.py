@@ -47,8 +47,19 @@ class LaneDetector:
             left_sm, right_sm = self.kalman.update(lanes.left_fit, lanes.right_fit)
             lanes.left_fit = left_sm
             lanes.right_fit = right_sm
+            self._refresh_derived_metrics(lanes, warped.shape)
 
         return lanes
+
+    def _refresh_derived_metrics(self, lanes: LaneLines, image_shape: tuple) -> None:
+        """Recompute geometry after temporal smoothing changes polynomial fits."""
+        lanes.left_fitx = np.polyval(lanes.left_fit, lanes.ploty)
+        lanes.right_fitx = np.polyval(lanes.right_fit, lanes.ploty)
+        y_eval = float(lanes.ploty[-1])
+        lanes.left_curvature = self.detector._curvature(lanes.left_fit, y_eval)
+        lanes.right_curvature = self.detector._curvature(lanes.right_fit, y_eval)
+        lane_center = (lanes.left_fitx[-1] + lanes.right_fitx[-1]) / 2
+        lanes.vehicle_offset = (image_shape[1] / 2 - lane_center) * self.detector.xm_per_pix
 
     def detect_with_debug(self, image: np.ndarray) -> dict:
         """Return all intermediate results for visualization."""

@@ -6,6 +6,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from pipeline import Preprocessor, SlidingWindowDetector, KalmanLaneTracker, LaneDepartureWarning
+from lane_detector import LaneDetector
 from pipeline.detect import LaneLines
 from demo import generate_synthetic_highway
 
@@ -76,6 +77,21 @@ class TestDetector:
         empty = np.zeros((720, 1280), dtype=np.uint8)
         lanes = self.det.detect(empty)
         assert lanes is None
+
+
+class TestLaneDetectorTracking:
+    def test_kalman_smoothed_coefficients_refresh_derived_metrics(self, monkeypatch):
+        detector = LaneDetector()
+
+        def shifted_update(left_fit, right_fit):
+            return left_fit + np.array([0.0, 0.0, 8.0]), right_fit + np.array([0.0, 0.0, 8.0])
+
+        monkeypatch.setattr(detector.kalman, "update", shifted_update)
+        lanes = detector.detect(generate_synthetic_highway(), use_kalman=True)
+
+        assert lanes is not None
+        assert np.allclose(lanes.left_fitx, np.polyval(lanes.left_fit, lanes.ploty))
+        assert np.allclose(lanes.right_fitx, np.polyval(lanes.right_fit, lanes.ploty))
 
 
 class TestKalman:
