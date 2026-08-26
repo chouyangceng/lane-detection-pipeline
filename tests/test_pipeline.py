@@ -203,11 +203,27 @@ class TestKalman:
         left = np.array([0.0, 0.0, 300.0])
         right = np.array([0.0, 0.0, 900.0])
         kf.update(left, right)
-        before = kf.uncertainty
+        before = kf.lateral_uncertainty()
         predicted_left, predicted_right = kf.predict()
         assert np.allclose(predicted_left, left)
         assert np.allclose(predicted_right, right)
-        assert kf.uncertainty > before
+        assert kf.lateral_uncertainty() > before
+
+    def test_normalized_state_preserves_pixel_polynomial(self):
+        kf = KalmanLaneTracker()
+        left = np.array([2.0e-4, -0.15, 310.0])
+        right = np.array([2.2e-4, -0.12, 1010.0])
+        smoothed_left, smoothed_right = kf.update(left, right)
+        assert np.allclose(smoothed_left, left)
+        assert np.allclose(smoothed_right, right)
+        assert 1.0 < kf.lateral_uncertainty() < 3.0
+
+    def test_rejects_invalid_uncertainty_row(self):
+        kf = KalmanLaneTracker()
+        kf.update(np.array([0.0, 0.0, 300.0]), np.array([0.0, 0.0, 900.0]))
+        import pytest
+        with pytest.raises(ValueError):
+            kf.lateral_uncertainty(1.1)
 
 
 class TestLDW:
@@ -327,3 +343,13 @@ class TestPipelineIntegration:
         debug = detector.detect_with_debug(img)
         debug_img = detector.draw_debug(img, debug)
         assert debug_img.shape[:2] == img.shape[:2]
+
+
+def test_uncertainty_benchmark_writes_reproducible_artifacts(tmp_path):
+    from experiments.uncertainty_benchmark import run
+
+    metrics = run(tmp_path, frames=110, seed=11)
+    assert 0.85 <= metrics["coverage_95"] <= 1.0
+    assert metrics["peak_dropout_sigma_px"] > metrics["mean_sigma_px"]
+    assert (tmp_path / "uncertainty_trace.csv").is_file()
+    assert (tmp_path / "uncertainty_benchmark.png").is_file()

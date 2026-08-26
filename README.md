@@ -22,6 +22,7 @@ Classical CV lane detection pipeline: multi-threshold → perspective transform 
 - **几何指标同步**，Kalman 平滑后的多项式会重新计算拟合曲线、曲率和车辆偏移，避免画面与告警使用旧数据
 - **车道几何质量门控**，在 Kalman 更新前拒绝交叉、过窄、过宽或宽度剧烈变化的拟合，并暴露有界置信度与拒绝原因
 - **有界时序回退**，短时遮挡或几何拒绝时最多预测 3 帧，置信度逐帧衰减并标记为 `prediction`；超时后停止输出，不无限沿用旧车道
+- **可解释跟踪不确定性**，多项式先转换到归一化纵坐标再滤波，协方差投影为车道边界横向标准差（像素）；确定性基准检查 95% 区间覆盖率和遮挡期间的不确定性增长
 - **车道偏离预警（LDW）**，基于横向偏移和曲率的实时分级告警
 - **完整可视化**：6 面板调试视图（4 通道二值图 + 鸟瞰图 + 滑动窗口），便于调参演示
 
@@ -35,6 +36,15 @@ Camera Image → Multi-Threshold → Perspective Transform
     → Geometry Quality Gate → Kalman Update / Bounded Prediction
     → Curvature + Offset → LDW
 ```
+
+### 不确定性遮挡基准
+
+固定随机种子的 140 帧随机游走实验包含两段观测缺失。图中上半部分是图像底部车道边界误差与
+95% 协方差区间，下半部分是横向标准差；阴影表示无测量、仅预测的时段。默认参数下区间覆盖率
+为 **92.9%**、误差 RMSE 为 **0.405 px**，遮挡峰值标准差为 **0.729 px**。这些结果只验证
+合成噪声模型的一致性，不替代真实道路数据标定。
+
+![Kalman tracker uncertainty benchmark](docs/assets/uncertainty-benchmark/uncertainty_benchmark.png)
 
 | Stage | Technique | Purpose / 作用 |
 |-------|-----------|---------|
@@ -58,6 +68,7 @@ python demo.py                        # 基本检测
 python demo.py --debug                # 完整调试图（6 面板）
 python demo.py --multi-frame          # 多帧 Kalman 滤波测试
 python demo.py --save                 # 保存输出（无 GUI）
+python -m experiments.uncertainty_benchmark  # 协方差覆盖率与遮挡实验
 
 # 处理自己的图片
 python lane_detector.py my_road.jpg
@@ -119,6 +130,7 @@ if lanes:
 - **滑动窗口 vs 卷积法**：对虚线车道和局部遮挡更鲁棒——每窗口以检测像素的质心重新居中，不会因中断而丢失车道
 - **二次多项式 vs 三次/线性**：二次项捕获弯道柔和弯曲，三次项容易对噪声过拟合
 - **Kalman 帧间平滑**：将 3 个多项式系数建模为独立随机游走过程，计算开销极低（6 个 1D Kalman），效果显著
+- **同量纲滤波状态**：使用 `u=y/720` 表达二次多项式，使三个状态都描述像素尺度的横向位移；把状态协方差投影到图像底部后，叠加层直接显示 `±N px`，而不是难以解释的系数协方差迹
 - **漏检处理**：原始像素不足或几何门控拒绝时，随机游走模型只桥接有限帧；预测结果清除旧像素与窗口信息，避免把上一帧分类证据冒充当前观测。预测状态的 LDW 叠加显示为 `PREDICTED_*`，提醒它不是新测量
 
 ---

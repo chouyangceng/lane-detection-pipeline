@@ -15,6 +15,7 @@ class LaneQuality:
     reason: str
     source: str = "measurement"
     stale_frames: int = 0
+    lateral_uncertainty_px: float = float("nan")
 
 
 class LaneQualityGate:
@@ -56,9 +57,12 @@ class KalmanLaneTracker:
     ax²+bx+c). This reduces temporal jitter without latency overhead.
     """
 
-    def __init__(self, process_noise=0.01, measurement_noise=0.1):
+    def __init__(self, process_noise=0.01, measurement_noise=0.1, y_scale=720.0):
+        if process_noise <= 0 or measurement_noise <= 0 or y_scale <= 0:
+            raise ValueError("Kalman noise and coordinate scale must be positive")
         self.q = process_noise
         self.r = measurement_noise
+        self.y_scale = float(y_scale)
         self._initialized = False
         self._x_left = np.zeros(3)   # [a_left, b_left, c_left]
         self._P_left = np.eye(3)
@@ -72,11 +76,13 @@ class KalmanLaneTracker:
 
     def update(self, left_fit: np.ndarray, right_fit: np.ndarray) -> tuple:
         """Kalman update step. Returns smoothed (left_fit, right_fit)."""
+        left_state = self._to_normalized_state(left_fit)
+        right_state = self._to_normalized_state(right_fit)
         if not self._initialized:
-            self._x_left = left_fit.copy()
-            self._x_right = right_fit.copy()
+            self._x_left = left_state
+            self._x_right = right_state
             self._initialized = True
-            return left_fit, right_fit
+            return left_fit.copy(), right_fit.copy()
 
         # Predict
         x_pred_l = self._A @ self._x_left
@@ -85,20 +91,20 @@ class KalmanLaneTracker:
         P_pred_r = self._A @ self._P_right @ self._A.T + self._Q
 
         # Update left
-        y_l = left_fit  # measurement
+        y_l = left_state  # measurement
         S_l = self._H @ P_pred_l @ self._H.T + self._R
         K_l = P_pred_l @ self._H.T @ np.linalg.inv(S_l)
         self._x_left = x_pred_l + K_l @ (y_l - self._H @ x_pred_l)
         self._P_left = (np.eye(3) - K_l @ self._H) @ P_pred_l
 
         # Update right
-        y_r = right_fit
+        y_r = right_state
         S_r = self._H @ P_pred_r @ self._H.T + self._R
         K_r = P_pred_r @ self._H.T @ np.linalg.inv(S_r)
         self._x_right = x_pred_r + K_r @ (y_r - self._H @ x_pred_r)
         self._P_right = (np.eye(3) - K_r @ self._H) @ P_pred_r
 
-        return self._x_left.copy(), self._x_right.copy()
+        return self._to_pixel_fit(self._x_left), self._to_pixel_fit(self._x_right)
 
     def predict(self) -> tuple:
         """Advance one frame without a measurement and expose the predicted lanes."""
@@ -108,7 +114,33 @@ class KalmanLaneTracker:
         self._P_left = self._A @ self._P_left @ self._A.T + self._Q
         self._x_right = self._A @ self._x_right
         self._P_right = self._A @ self._P_right @ self._A.T + self._Q
-        return self._x_left.copy(), self._x_right.copy()
+        return self._to_pixel_fit(self._x_left), self._to_pixel_fit(self._x_right)
+
+    def lateral_uncertainty(self, y_fraction: float = 1.0) -> float:
+        """Largest one-sigma lateral lane-boundary uncertainty at an image row.
+
+        The tracker state uses ``u = y / y_scale`` so all three polynomial
+        coefficients describe pixel-scale lateral displacement. Projecting the
+        covariance with ``[u², u, 1]`` therefore produces an interpretable
+        standard deviation in pixels.
+        """
+        if not self._initialized:
+            raise RuntimeError("lane tracker requires a measurement before uncertainty")
+        if not np.isfinite(y_fraction) or not 0 <= y_fraction <= 1:
+            raise ValueError("y_fraction must be finite and between zero and one")
+        projection = np.array([y_fraction**2, y_fraction, 1.0])
+        left_variance = float(projection @ self._P_left @ projection)
+        right_variance = float(projection @ self._P_right @ projection)
+        return float(np.sqrt(max(left_variance, right_variance, 0.0)))
+
+    def _to_normalized_state(self, fit: np.ndarray) -> np.ndarray:
+        fit = np.asarray(fit, dtype=float)
+        if fit.shape != (3,) or not np.all(np.isfinite(fit)):
+            raise ValueError("lane fit must contain three finite coefficients")
+        return fit * np.array([self.y_scale**2, self.y_scale, 1.0])
+
+    def _to_pixel_fit(self, state: np.ndarray) -> np.ndarray:
+        return state / np.array([self.y_scale**2, self.y_scale, 1.0])
 
     @property
     def uncertainty(self) -> float:

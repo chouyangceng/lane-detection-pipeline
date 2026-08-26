@@ -9,6 +9,7 @@ Usage:
 """
 
 import copy
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -83,6 +84,11 @@ class LaneDetector:
             self.last_quality = self.quality_gate.assess(
                 lanes.left_fit, lanes.right_fit, lanes.ploty, self.detector.xm_per_pix
             )
+            if self.kalman.initialized:
+                self.last_quality = replace(
+                    self.last_quality,
+                    lateral_uncertainty_px=self.kalman.lateral_uncertainty(),
+                )
 
         self._missed_frames = 0
         self._last_lanes = copy.deepcopy(lanes)
@@ -149,6 +155,7 @@ class LaneDetector:
             f"temporal fallback: {reason}",
             source="prediction",
             stale_frames=self._missed_frames,
+            lateral_uncertainty_px=self.kalman.lateral_uncertainty(),
         )
         self._last_lanes = copy.deepcopy(fallback)
         return fallback
@@ -212,6 +219,16 @@ class LaneDetector:
             )
             cv2.putText(image, quality_text, (50, 180),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+            if np.isfinite(self.last_quality.lateral_uncertainty_px):
+                cv2.putText(
+                    image,
+                    f"Tracking uncertainty: +/-{self.last_quality.lateral_uncertainty_px:.1f} px",
+                    (50, 210),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.65,
+                    (255, 255, 255),
+                    2,
+                )
 
         # Lane type info
         if lane_types:
@@ -220,7 +237,7 @@ class LaneDetector:
             lr = lane_types.get("left", {}).get("fill_ratio", 0)
             rr = lane_types.get("right", {}).get("fill_ratio", 0)
             cv2.putText(image, f"Left: {lt} ({lr:.0%})  Right: {rt} ({rr:.0%})",
-                        (50, 220), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
+                        (50, 250), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
 
         return image
 
