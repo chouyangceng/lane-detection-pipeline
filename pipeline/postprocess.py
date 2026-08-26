@@ -1,7 +1,50 @@
 """Post-processing: Kalman filter smoothing + Lane Departure Warning."""
 
-import numpy as np
+from dataclasses import dataclass
 from typing import Optional
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class LaneQuality:
+    valid: bool
+    confidence: float
+    mean_width_m: float
+    width_std_m: float
+    reason: str
+
+
+class LaneQualityGate:
+    """Reject implausible lane geometry before it contaminates temporal state."""
+
+    def __init__(self, min_width_m=2.5, max_width_m=4.8, max_width_std_m=1.0, samples=9):
+        if not 0 < min_width_m < max_width_m or max_width_std_m <= 0 or samples < 2:
+            raise ValueError("lane quality configuration is invalid")
+        self.min_width_m = min_width_m
+        self.max_width_m = max_width_m
+        self.max_width_std_m = max_width_std_m
+        self.samples = samples
+
+    def assess(self, left_fit, right_fit, ploty, xm_per_pix) -> LaneQuality:
+        y = np.linspace(float(ploty[0]), float(ploty[-1]), self.samples)
+        widths = (np.polyval(right_fit, y) - np.polyval(left_fit, y)) * xm_per_pix
+        if not np.all(np.isfinite(widths)):
+            return LaneQuality(False, 0.0, float("nan"), float("nan"), "non-finite geometry")
+        mean = float(np.mean(widths))
+        std = float(np.std(widths))
+        if np.any(widths <= 0):
+            return LaneQuality(False, 0.0, mean, std, "lane lines cross")
+        if np.any((widths < self.min_width_m) | (widths > self.max_width_m)):
+            return LaneQuality(False, 0.0, mean, std, "lane width out of range")
+        if std > self.max_width_std_m:
+            return LaneQuality(False, 0.0, mean, std, "lane width is inconsistent")
+
+        target = (self.min_width_m + self.max_width_m) / 2
+        half_range = (self.max_width_m - self.min_width_m) / 2
+        width_score = max(0.0, 1.0 - abs(mean - target) / half_range)
+        stability_score = max(0.0, 1.0 - std / self.max_width_std_m)
+        return LaneQuality(True, float(width_score * stability_score), mean, std, "ok")
 
 
 class KalmanLaneTracker:

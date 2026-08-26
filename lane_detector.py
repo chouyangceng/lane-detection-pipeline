@@ -13,7 +13,8 @@ import numpy as np
 from typing import Optional, Tuple
 
 from pipeline import (Preprocessor, SlidingWindowDetector, KalmanLaneTracker,
-                       LaneDepartureWarning, LaneClassifier, save_calibration, load_calibration)
+                       LaneDepartureWarning, LaneClassifier, LaneQualityGate,
+                       save_calibration, load_calibration)
 from pipeline.detect import LaneLines
 
 
@@ -36,6 +37,8 @@ class LaneDetector:
         self.kalman = KalmanLaneTracker()
         self.ldw = LaneDepartureWarning()
         self.classifier = LaneClassifier()
+        self.quality_gate = LaneQualityGate()
+        self.last_quality = None
 
     def detect(self, image: np.ndarray, use_kalman: bool = True) -> Optional[LaneLines]:
         """Full pipeline: threshold → warp → sliding window → Kalman smooth."""
@@ -43,11 +46,22 @@ class LaneDetector:
         warped = self.preprocessor.warp(binary)
         lanes = self.detector.detect(warped)
 
+        self.last_quality = None
+        if lanes is not None:
+            self.last_quality = self.quality_gate.assess(
+                lanes.left_fit, lanes.right_fit, lanes.ploty, self.detector.xm_per_pix
+            )
+            if not self.last_quality.valid:
+                return None
+
         if lanes is not None and use_kalman:
             left_sm, right_sm = self.kalman.update(lanes.left_fit, lanes.right_fit)
             lanes.left_fit = left_sm
             lanes.right_fit = right_sm
             self._refresh_derived_metrics(lanes, warped.shape)
+            self.last_quality = self.quality_gate.assess(
+                lanes.left_fit, lanes.right_fit, lanes.ploty, self.detector.xm_per_pix
+            )
 
         return lanes
 

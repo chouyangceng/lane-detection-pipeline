@@ -20,6 +20,7 @@ Classical CV lane detection pipeline: multi-threshold → perspective transform 
 - **二次多项式拟合**，捕获弯道曲率的同时避免过拟合
 - **Kalman 帧间滤波**，消除检测抖动，README 里"待实现"的 limitation 现已补齐
 - **几何指标同步**，Kalman 平滑后的多项式会重新计算拟合曲线、曲率和车辆偏移，避免画面与告警使用旧数据
+- **车道几何质量门控**，在 Kalman 更新前拒绝交叉、过窄、过宽或宽度剧烈变化的拟合，并暴露有界置信度与拒绝原因
 - **车道偏离预警（LDW）**，基于横向偏移和曲率的实时分级告警
 - **完整可视化**：6 面板调试视图（4 通道二值图 + 鸟瞰图 + 滑动窗口），便于调参演示
 
@@ -30,7 +31,7 @@ Classical CV lane detection pipeline: multi-threshold → perspective transform 
 ```
 Camera Image → Multi-Threshold → Perspective Transform
     → Sliding Window Search → 2nd-Order Poly Fit
-    → Kalman Smoothing → Curvature + Offset → LDW
+    → Geometry Quality Gate → Kalman Smoothing → Curvature + Offset → LDW
 ```
 
 | Stage | Technique | Purpose / 作用 |
@@ -97,7 +98,7 @@ if lanes:
 ├── pipeline/
 │   ├── preprocess.py        # Multi-threshold + perspective transform
 │   ├── detect.py            # Sliding window lane pixel search + poly fit
-│   └── postprocess.py       # Kalman smoother + LDW assessment
+│   └── postprocess.py       # Geometry gate + Kalman smoother + LDW assessment
 ├── lane_detector.py         # Full pipeline orchestrator + debug visualization
 ├── demo.py                  # Synthetic highway + multi-frame Kalman demo
 ├── tests/

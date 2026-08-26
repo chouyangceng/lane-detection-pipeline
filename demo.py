@@ -30,23 +30,11 @@ def generate_synthetic_highway():
     # Road surface
     img[h // 2:, :] = [80, 80, 80]
 
-    # Lane lines (white, curved)
-    mid_x = w // 2
-    for y in range(h // 2, h):
-        t = (y - h / 2) / (h / 2)
-        curve = 80 * (t ** 2)
-        left_x = int(mid_x - 370 + curve)
-        right_x = int(mid_x + 370 - curve * 0.5)
-        # Dashed left line
-        if (y // 40) % 2 == 0:
-            cv2.line(img, (left_x - 3, y), (left_x + 3, y), (255, 255, 255), 2)
-        # Solid right line
-        cv2.line(img, (right_x - 2, y), (right_x + 2, y), (255, 255, 255), 2)
-
-    # Central dashed line
-    for y in range(h // 2, h):
-        if (y // 30) % 2 == 0:
-            cv2.line(img, (mid_x - 1, y), (mid_x + 1, y), (200, 200, 200), 1)
+    # Lane lines follow the default perspective-transform trapezoid so the
+    # bird's-eye reference has a physically consistent, nearly constant width.
+    top_y, bottom_y = int(h * 0.63), int(h * 0.95)
+    cv2.line(img, (int(w * 0.44), top_y), (int(w * 0.14), bottom_y), (255, 255, 255), 8)
+    cv2.line(img, (int(w * 0.56), top_y), (int(w * 0.86), bottom_y), (255, 255, 255), 8)
 
     # Road texture noise
     noise = np.random.randint(0, 15, (h, w), dtype=np.uint8)

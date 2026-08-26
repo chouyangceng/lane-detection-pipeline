@@ -93,6 +93,24 @@ class TestLaneDetectorTracking:
         assert np.allclose(lanes.left_fitx, np.polyval(lanes.left_fit, lanes.ploty))
         assert np.allclose(lanes.right_fitx, np.polyval(lanes.right_fit, lanes.ploty))
 
+    def test_quality_gate_accepts_synthetic_highway(self):
+        detector = LaneDetector()
+        assert detector.detect(generate_synthetic_highway()) is not None
+        assert detector.last_quality.valid
+        assert 0.0 <= detector.last_quality.confidence <= 1.0
+
+
+class TestLaneQualityGate:
+    def test_rejects_crossing_and_narrow_lanes(self):
+        from pipeline import LaneQualityGate
+
+        gate = LaneQualityGate()
+        y = np.linspace(0, 719, 720)
+        crossing = gate.assess(np.array([0, 0, 700]), np.array([0, 0, 300]), y, 3.7 / 700)
+        narrow = gate.assess(np.array([0, 0, 300]), np.array([0, 0, 500]), y, 3.7 / 700)
+        assert not crossing.valid and crossing.reason == "lane lines cross"
+        assert not narrow.valid and narrow.reason == "lane width out of range"
+
 
 class TestKalman:
     def test_initialization(self):
