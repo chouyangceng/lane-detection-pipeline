@@ -99,6 +99,53 @@ class TestLaneDetectorTracking:
         assert detector.last_quality.valid
         assert 0.0 <= detector.last_quality.confidence <= 1.0
 
+    def test_short_detection_dropout_uses_bounded_marked_prediction(self, monkeypatch):
+        detector = LaneDetector(max_missed_frames=2, fallback_decay=0.5)
+        measured = detector.detect(generate_synthetic_highway())
+        measured_confidence = detector.last_quality.confidence
+        assert measured is not None
+
+        monkeypatch.setattr(detector.detector, "detect", lambda warped: None)
+        first_prediction = detector.detect(generate_synthetic_highway())
+        assert first_prediction is not None
+        assert detector.last_quality.source == "prediction"
+        assert detector.last_quality.stale_frames == 1
+        assert detector.last_quality.confidence == measured_confidence * 0.5
+        assert first_prediction.left_x is None and first_prediction.right_x is None
+
+        second_prediction = detector.detect(generate_synthetic_highway())
+        assert second_prediction is not None
+        assert detector.last_quality.stale_frames == 2
+        assert detector.detect(generate_synthetic_highway()) is None
+        assert detector.last_quality.reason == "temporal fallback expired"
+
+    def test_invalid_geometry_does_not_contaminate_temporal_state(self, monkeypatch):
+        detector = LaneDetector(max_missed_frames=1)
+        measured = detector.detect(generate_synthetic_highway())
+        original_left = measured.left_fit.copy()
+        invalid = LaneLines(
+            left_fit=np.array([0.0, 0.0, 800.0]),
+            right_fit=np.array([0.0, 0.0, 300.0]),
+            left_fitx=np.full(720, 800.0),
+            right_fitx=np.full(720, 300.0),
+            ploty=np.linspace(0, 719, 720),
+            left_curvature=1e6,
+            right_curvature=1e6,
+            vehicle_offset=0.0,
+        )
+        monkeypatch.setattr(detector.detector, "detect", lambda warped: invalid)
+
+        fallback = detector.detect(generate_synthetic_highway())
+        assert fallback is not None
+        assert np.allclose(fallback.left_fit, original_left)
+        assert "lane lines cross" in detector.last_quality.reason
+
+    def test_fallback_is_not_available_if_kalman_was_disabled(self, monkeypatch):
+        detector = LaneDetector(max_missed_frames=2)
+        assert detector.detect(generate_synthetic_highway(), use_kalman=False) is not None
+        monkeypatch.setattr(detector.detector, "detect", lambda warped: None)
+        assert detector.detect(generate_synthetic_highway(), use_kalman=True) is None
+
 
 class TestLaneQualityGate:
     def test_rejects_crossing_and_narrow_lanes(self):
@@ -150,6 +197,17 @@ class TestKalman:
         kf.update(np.array([1.0, 2.0, 3.0]), np.array([4.0, 5.0, 6.0]))
         kf.reset()
         assert not kf._initialized
+
+    def test_prediction_keeps_random_walk_mean_and_increases_uncertainty(self):
+        kf = KalmanLaneTracker(process_noise=0.1)
+        left = np.array([0.0, 0.0, 300.0])
+        right = np.array([0.0, 0.0, 900.0])
+        kf.update(left, right)
+        before = kf.uncertainty
+        predicted_left, predicted_right = kf.predict()
+        assert np.allclose(predicted_left, left)
+        assert np.allclose(predicted_right, right)
+        assert kf.uncertainty > before
 
 
 class TestLDW:

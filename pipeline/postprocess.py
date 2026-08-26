@@ -13,6 +13,8 @@ class LaneQuality:
     mean_width_m: float
     width_std_m: float
     reason: str
+    source: str = "measurement"
+    stale_frames: int = 0
 
 
 class LaneQualityGate:
@@ -98,8 +100,31 @@ class KalmanLaneTracker:
 
         return self._x_left.copy(), self._x_right.copy()
 
+    def predict(self) -> tuple:
+        """Advance one frame without a measurement and expose the predicted lanes."""
+        if not self._initialized:
+            raise RuntimeError("lane tracker requires a measurement before prediction")
+        self._x_left = self._A @ self._x_left
+        self._P_left = self._A @ self._P_left @ self._A.T + self._Q
+        self._x_right = self._A @ self._x_right
+        self._P_right = self._A @ self._P_right @ self._A.T + self._Q
+        return self._x_left.copy(), self._x_right.copy()
+
+    @property
+    def uncertainty(self) -> float:
+        """Combined coefficient covariance trace for diagnostics."""
+        return float(np.trace(self._P_left) + np.trace(self._P_right))
+
+    @property
+    def initialized(self) -> bool:
+        return self._initialized
+
     def reset(self):
         self._initialized = False
+        self._x_left = np.zeros(3)
+        self._x_right = np.zeros(3)
+        self._P_left = np.eye(3)
+        self._P_right = np.eye(3)
 
 
 class LaneDepartureWarning:

@@ -21,6 +21,7 @@ Classical CV lane detection pipeline: multi-threshold → perspective transform 
 - **Kalman 帧间滤波**，消除检测抖动，README 里"待实现"的 limitation 现已补齐
 - **几何指标同步**，Kalman 平滑后的多项式会重新计算拟合曲线、曲率和车辆偏移，避免画面与告警使用旧数据
 - **车道几何质量门控**，在 Kalman 更新前拒绝交叉、过窄、过宽或宽度剧烈变化的拟合，并暴露有界置信度与拒绝原因
+- **有界时序回退**，短时遮挡或几何拒绝时最多预测 3 帧，置信度逐帧衰减并标记为 `prediction`；超时后停止输出，不无限沿用旧车道
 - **车道偏离预警（LDW）**，基于横向偏移和曲率的实时分级告警
 - **完整可视化**：6 面板调试视图（4 通道二值图 + 鸟瞰图 + 滑动窗口），便于调参演示
 
@@ -31,7 +32,8 @@ Classical CV lane detection pipeline: multi-threshold → perspective transform 
 ```
 Camera Image → Multi-Threshold → Perspective Transform
     → Sliding Window Search → 2nd-Order Poly Fit
-    → Geometry Quality Gate → Kalman Smoothing → Curvature + Offset → LDW
+    → Geometry Quality Gate → Kalman Update / Bounded Prediction
+    → Curvature + Offset → LDW
 ```
 
 | Stage | Technique | Purpose / 作用 |
@@ -117,6 +119,7 @@ if lanes:
 - **滑动窗口 vs 卷积法**：对虚线车道和局部遮挡更鲁棒——每窗口以检测像素的质心重新居中，不会因中断而丢失车道
 - **二次多项式 vs 三次/线性**：二次项捕获弯道柔和弯曲，三次项容易对噪声过拟合
 - **Kalman 帧间平滑**：将 3 个多项式系数建模为独立随机游走过程，计算开销极低（6 个 1D Kalman），效果显著
+- **漏检处理**：原始像素不足或几何门控拒绝时，随机游走模型只桥接有限帧；预测结果清除旧像素与窗口信息，避免把上一帧分类证据冒充当前观测。预测状态的 LDW 叠加显示为 `PREDICTED_*`，提醒它不是新测量
 
 ---
 

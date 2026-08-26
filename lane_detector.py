@@ -8,12 +8,14 @@ Usage:
     python demo.py                 # synthetic highway demo
 """
 
+import copy
+
 import cv2
 import numpy as np
 from typing import Optional, Tuple
 
 from pipeline import (Preprocessor, SlidingWindowDetector, KalmanLaneTracker,
-                       LaneDepartureWarning, LaneClassifier, LaneQualityGate,
+                       LaneDepartureWarning, LaneClassifier, LaneQuality, LaneQualityGate,
                        save_calibration, load_calibration)
 from pipeline.detect import LaneLines
 
@@ -28,7 +30,17 @@ class LaneDetector:
         min_pix: int = 50,
         ym_per_pix: float = 30 / 720,
         xm_per_pix: float = 3.7 / 700,
+        max_missed_frames: int = 3,
+        fallback_decay: float = 0.6,
     ):
+        if (
+            not isinstance(max_missed_frames, int)
+            or isinstance(max_missed_frames, bool)
+            or max_missed_frames < 0
+        ):
+            raise ValueError("max_missed_frames must be a non-negative integer")
+        if not 0 < fallback_decay <= 1:
+            raise ValueError("fallback_decay must be between zero and one")
         self.preprocessor = Preprocessor()
         self.detector = SlidingWindowDetector(
             n_windows=n_windows, margin=margin, min_pix=min_pix,
@@ -39,6 +51,11 @@ class LaneDetector:
         self.classifier = LaneClassifier()
         self.quality_gate = LaneQualityGate()
         self.last_quality = None
+        self.max_missed_frames = max_missed_frames
+        self.fallback_decay = float(fallback_decay)
+        self._missed_frames = 0
+        self._last_lanes = None
+        self._last_measured_quality = None
 
     def detect(self, image: np.ndarray, use_kalman: bool = True) -> Optional[LaneLines]:
         """Full pipeline: threshold → warp → sliding window → Kalman smooth."""
@@ -46,13 +63,17 @@ class LaneDetector:
         warped = self.preprocessor.warp(binary)
         lanes = self.detector.detect(warped)
 
-        self.last_quality = None
+        rejection_reason = "no lane pixels"
         if lanes is not None:
             self.last_quality = self.quality_gate.assess(
                 lanes.left_fit, lanes.right_fit, lanes.ploty, self.detector.xm_per_pix
             )
             if not self.last_quality.valid:
-                return None
+                rejection_reason = self.last_quality.reason
+                lanes = None
+
+        if lanes is None:
+            return self._temporal_fallback(warped.shape, rejection_reason, use_kalman)
 
         if lanes is not None and use_kalman:
             left_sm, right_sm = self.kalman.update(lanes.left_fit, lanes.right_fit)
@@ -63,7 +84,74 @@ class LaneDetector:
                 lanes.left_fit, lanes.right_fit, lanes.ploty, self.detector.xm_per_pix
             )
 
+        self._missed_frames = 0
+        self._last_lanes = copy.deepcopy(lanes)
+        self._last_measured_quality = self.last_quality
         return lanes
+
+    def _temporal_fallback(
+        self,
+        image_shape: tuple,
+        reason: str,
+        use_kalman: bool,
+    ) -> Optional[LaneLines]:
+        """Bridge short dropouts, then fail closed when the stale-frame budget expires."""
+        can_predict = (
+            use_kalman
+            and self._last_lanes is not None
+            and self._last_measured_quality is not None
+            and self.max_missed_frames > 0
+            and self.kalman.initialized
+        )
+        if not can_predict:
+            self.last_quality = LaneQuality(False, 0.0, float("nan"), float("nan"), reason)
+            return None
+
+        self._missed_frames += 1
+        if self._missed_frames > self.max_missed_frames:
+            previous = self._last_measured_quality
+            self.last_quality = LaneQuality(
+                False,
+                0.0,
+                previous.mean_width_m,
+                previous.width_std_m,
+                "temporal fallback expired",
+                source="prediction",
+                stale_frames=self._missed_frames,
+            )
+            return None
+
+        left_fit, right_fit = self.kalman.predict()
+        fallback = copy.deepcopy(self._last_lanes)
+        fallback.left_fit = left_fit
+        fallback.right_fit = right_fit
+        # Raw pixels and windows belong to the old measurement and must not be
+        # presented as current evidence or reused for lane-mark classification.
+        fallback.left_x = fallback.left_y = None
+        fallback.right_x = fallback.right_y = None
+        fallback.histogram = None
+        fallback.windows = None
+        self._refresh_derived_metrics(fallback, image_shape)
+        geometry = self.quality_gate.assess(
+            fallback.left_fit,
+            fallback.right_fit,
+            fallback.ploty,
+            self.detector.xm_per_pix,
+        )
+        confidence = self._last_measured_quality.confidence * (
+            self.fallback_decay**self._missed_frames
+        )
+        self.last_quality = LaneQuality(
+            False,
+            float(confidence),
+            geometry.mean_width_m,
+            geometry.width_std_m,
+            f"temporal fallback: {reason}",
+            source="prediction",
+            stale_frames=self._missed_frames,
+        )
+        self._last_lanes = copy.deepcopy(fallback)
+        return fallback
 
     def _refresh_derived_metrics(self, lanes: LaneLines, image_shape: tuple) -> None:
         """Recompute geometry after temporal smoothing changes polynomial fits."""
@@ -106,13 +194,24 @@ class LaneDetector:
         side = "left" if lanes.vehicle_offset < 0 else "right"
         status = self.ldw.assess(lanes.vehicle_offset, cur)
         color = self.ldw.color_for_status(status)
+        display_status = status
+        if self.last_quality is not None and self.last_quality.source == "prediction":
+            display_status = f"PREDICTED_{status}"
+            color = (0, 215, 255)
 
         cv2.putText(image, f"Curvature: {cur:.0f} m", (50, 60),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
         cv2.putText(image, f"Offset: {abs(lanes.vehicle_offset):.2f} m {side} of center",
                     (50, 100), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
-        cv2.putText(image, f"LDW: {status}", (50, 140),
+        cv2.putText(image, f"LDW: {display_status}", (50, 140),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, color, 2)
+        if self.last_quality is not None:
+            quality_text = (
+                f"Lane: {self.last_quality.source}  "
+                f"confidence={self.last_quality.confidence:.0%}"
+            )
+            cv2.putText(image, quality_text, (50, 180),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
 
         # Lane type info
         if lane_types:
@@ -121,7 +220,7 @@ class LaneDetector:
             lr = lane_types.get("left", {}).get("fill_ratio", 0)
             rr = lane_types.get("right", {}).get("fill_ratio", 0)
             cv2.putText(image, f"Left: {lt} ({lr:.0%})  Right: {rt} ({rr:.0%})",
-                        (50, 180), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
+                        (50, 220), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (200, 200, 200), 2)
 
         return image
 
